@@ -12,29 +12,34 @@ class PlayQueue:
         self.repeat = REPEAT_OFF
         self.history = []
 
-    def next_index(self, count, auto=False):
-        if count == 0:
+    def next_index(self, visible, auto=False):
+        if not visible:
             return None
-        if auto and self.repeat == REPEAT_ONE:
+        if auto and self.repeat == REPEAT_ONE and self.current != -1:
             return self.current
         if self.shuffle:
+            choices = [i for i in visible if i != self.current]
+            if not choices:
+                return visible[0]
             if self.current != -1:
                 self.history.append(self.current)
-            choices = [i for i in range(count) if i != self.current]
-            return random.choice(choices) if choices else self.current
+            return random.choice(choices)
 
-        following = self.current + 1
-        if following >= count:
-            if self.repeat == REPEAT_ALL or not auto:
-                return 0
-            return None
-        return following
+        later = [i for i in visible if i > self.current]
+        if later:
+            return later[0]
+        if self.repeat == REPEAT_ALL or not auto:
+            return visible[0]
+        return None
 
-    def previous_index(self, count):
-        if count == 0:
+    def previous_index(self, visible):
+        if not visible:
             return None
-        if self.shuffle and self.history:
-            return self.history.pop()
+        while self.shuffle and self.history:
+            index = self.history.pop()
+            if index in visible:
+                return index
         if self.current == -1:
-            return 0
-        return (self.current - 1) % count
+            return visible[0]
+        earlier = [i for i in visible if i < self.current]
+        return earlier[-1] if earlier else visible[-1]

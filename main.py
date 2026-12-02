@@ -7,11 +7,13 @@ from ui.player_window import PlayerWindow
 from ui.login_window import LoginWindow
 from ui.register_window import RegisterWindow
 
+from ui.theme import apply_theme
 
 def main():
     init_db()
     app = QApplication(sys.argv)
-
+    apply_theme("dark")
+    
     login = LoginWindow()
     register = RegisterWindow()
 

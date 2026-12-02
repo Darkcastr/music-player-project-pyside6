@@ -15,20 +15,18 @@ def get_connection():
 def init_db():
     conn = get_connection()
     conn.execute("""
-        CREATE TABLE IF NOT EXISTS playlists (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+        CREATE TABLE IF NOT EXISTS library (
             user_id INTEGER NOT NULL,
-            name TEXT NOT NULL,
-            UNIQUE (user_id, name),
+            path TEXT NOT NULL,
+            PRIMARY KEY (user_id, path),
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
     """)
     conn.execute("""
-        CREATE TABLE IF NOT EXISTS playlist_tracks (
-            playlist_id INTEGER NOT NULL,
-            path TEXT NOT NULL,
-            PRIMARY KEY (playlist_id, path),
-            FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
+        CREATE TABLE IF NOT EXISTS user_settings (
+            user_id INTEGER PRIMARY KEY,
+            theme TEXT NOT NULL DEFAULT 'dark',
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
     """)
     conn.commit()
@@ -91,13 +89,13 @@ def verify_user(username, password):
 
 if __name__ == "__main__":
     init_db()
-    print(register_user("testuser", "secret123"))   # expect True
-    print(register_user("testuser", "secret123"))   # expect False (taken)
-    print(register_user("", "secret123"))           # expect False (empty)
-    print(register_user("bob", "123"))              # expect False (too short)
-    print(verify_user("testuser", "secret123"))     # expect True
-    print(verify_user("testuser", "wrongpass"))     # expect False
-    print(verify_user("nobody", "secret123"))       # expect False
+    print(register_user("testuser", "secret123"))
+    print(register_user("testuser", "secret123"))
+    print(register_user("", "secret123"))
+    print(register_user("bob", "123"))
+    print(verify_user("testuser", "secret123"))
+    print(verify_user("testuser", "wrongpass"))
+    print(verify_user("nobody", "secret123"))
 
 def get_user_id(username):
     conn = get_connection()
@@ -241,3 +239,50 @@ def get_playlist_paths(user_id, playlist_id):
     finally:
         conn.close()
     return [row[0] for row in rows]
+
+def add_to_library(user_id, paths):
+    conn = get_connection()
+    try:
+        conn.executemany(
+            "INSERT OR IGNORE INTO library (user_id, path) VALUES (?, ?)",
+            [(user_id, path) for path in paths],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_library(user_id):
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT path FROM library WHERE user_id = ? ORDER BY rowid",
+            (user_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [row[0] for row in rows]
+
+
+def get_theme(user_id):
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT theme FROM user_settings WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else "dark"
+
+
+def set_theme(user_id, theme):
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO user_settings (user_id, theme) VALUES (?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET theme = excluded.theme",
+            (user_id, theme),
+        )
+        conn.commit()
+    finally:
+        conn.close()

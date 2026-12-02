@@ -2,7 +2,7 @@ import os
 
 from PySide6.QtCore import Signal, Qt
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
     QFileDialog, QSlider, QListWidget, QListWidgetItem, QStyle,
     QInputDialog, QMessageBox
 )
@@ -10,16 +10,20 @@ from PySide6.QtWidgets import (
 from core.player import AudioPlayer
 from core.library import read_track, scan_folder
 from core.queue_manager import PlayQueue, REPEAT_OFF, REPEAT_ALL, REPEAT_ONE
+from ui.theme import apply_theme
 from database import (
     get_user_id, get_favorites, add_favorite, remove_favorite,
     create_playlist, rename_playlist, delete_playlist, get_playlists,
     add_track_to_playlist, remove_track_from_playlist, get_playlist_paths,
+    add_to_library, get_library, get_theme, set_theme,
 )
+
 
 def format_time(ms):
     total_seconds = ms // 1000
     minutes, seconds = divmod(total_seconds, 60)
     return f"{minutes}:{seconds:02d}"
+
 
 class ClickableSlider(QSlider):
     def mousePressEvent(self, event):
@@ -31,6 +35,7 @@ class ClickableSlider(QSlider):
             self.setValue(value)
             self.sliderMoved.emit(value)
         super().mousePressEvent(event)
+
 
 class PlayerWindow(QWidget):
     logout_requested = Signal()
@@ -46,46 +51,115 @@ class PlayerWindow(QWidget):
         self.favorites = get_favorites(self.user_id)
         self.current_playlist_id = None
         self.playlist_paths = set()
+        self.theme = get_theme(self.user_id)
+
         self.setWindowTitle("Music Player")
-        self.resize(800, 500)
-
-        welcome_label = QLabel(f"Welcome, {username}")
-        logout_button = QPushButton("Log out")
-
-        top_bar = QHBoxLayout()
-        top_bar.addWidget(welcome_label)
-        top_bar.addStretch()
-        top_bar.addWidget(logout_button)
-
-        self.track_list = QListWidget()
-        self.playlist_list = QListWidget()
-        new_playlist_button = QPushButton("New")
-        rename_playlist_button = QPushButton("Rename")
-        delete_playlist_button = QPushButton("Delete")
-
-        playlist_buttons = QHBoxLayout()
-        playlist_buttons.addWidget(new_playlist_button)
-        playlist_buttons.addWidget(rename_playlist_button)
-        playlist_buttons.addWidget(delete_playlist_button)
-
-        sidebar = QVBoxLayout()
-        sidebar.addWidget(QLabel("Playlists"))
-        sidebar.addWidget(self.playlist_list, stretch=1)
-        sidebar.addLayout(playlist_buttons)
-
-        sidebar_widget = QWidget()
-        sidebar_widget.setLayout(sidebar)
-        sidebar_widget.setFixedWidth(200)
+        self.resize(1040, 640)
+        self.setMinimumSize(900, 560)
 
         body = QHBoxLayout()
-        body.addWidget(sidebar_widget)
-        body.addWidget(self.track_list, stretch=1)
+        body.addWidget(self._build_sidebar())
+        body.addLayout(self._build_library_area(), stretch=1)
 
+        layout = QVBoxLayout()
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        layout.addLayout(self._build_top_bar())
+        layout.addLayout(body, stretch=1)
+        layout.addLayout(self._build_player_bar())
+        self.setLayout(layout)
+
+        self._connect_signals()
+
+        apply_theme(self.theme)
+        self.update_theme_button()
+        saved = [p for p in get_library(self.user_id) if os.path.exists(p)]
+        self.add_tracks(saved, save=False)
+        self.load_playlists()
+
+
+    def _icon(self, pixmap):
+        return self.style().standardIcon(pixmap)
+
+    def _build_top_bar(self):
+        title = QLabel(f"Welcome, {self.username}")
+        title.setObjectName("title")
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search title or artist")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setFixedWidth(240)
+
+        self.theme_button = QPushButton()
+        self.logout_button = QPushButton("Log out")
+
+        bar = QHBoxLayout()
+        bar.addWidget(title)
+        bar.addStretch()
+        bar.addWidget(self.search_input)
+        bar.addWidget(self.theme_button)
+        bar.addWidget(self.logout_button)
+        return bar
+
+    def _build_sidebar(self):
+        header = QLabel("PLAYLISTS")
+        header.setObjectName("sectionTitle")
+
+        self.playlist_list = QListWidget()
+        self.new_playlist_button = QPushButton("New")
+        self.rename_playlist_button = QPushButton("Rename")
+        self.delete_playlist_button = QPushButton("Delete")
+
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.new_playlist_button)
+        buttons.addWidget(self.rename_playlist_button)
+        buttons.addWidget(self.delete_playlist_button)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(header)
+        layout.addWidget(self.playlist_list, stretch=1)
+        layout.addLayout(buttons)
+
+        widget = QWidget()
+        widget.setLayout(layout)
+        widget.setFixedWidth(210)
+        return widget
+
+    def _build_library_area(self):
+        self.add_files_button = QPushButton("Add files")
+        self.add_folder_button = QPushButton("Add folder")
+        self.favorite_button = QPushButton("★ Favorite")
+        self.favorites_only_button = QPushButton("Favorites only")
+        self.favorites_only_button.setCheckable(True)
+        self.add_to_playlist_button = QPushButton("Add to playlist")
+        self.remove_from_playlist_button = QPushButton("Remove from playlist")
+
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(self.add_files_button)
+        toolbar.addWidget(self.add_folder_button)
+        toolbar.addStretch()
+        toolbar.addWidget(self.favorite_button)
+        toolbar.addWidget(self.favorites_only_button)
+        toolbar.addWidget(self.add_to_playlist_button)
+        toolbar.addWidget(self.remove_from_playlist_button)
+
+        self.track_list = QListWidget()
+
+        layout = QVBoxLayout()
+        layout.addLayout(toolbar)
+        layout.addWidget(self.track_list, stretch=1)
+        return layout
+
+    def _build_player_bar(self):
         self.now_playing_label = QLabel("No track loaded")
+        self.now_playing_label.setObjectName("nowPlaying")
         self.now_playing_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.elapsed_label = QLabel("0:00")
+        self.elapsed_label.setObjectName("muted")
         self.total_label = QLabel("0:00")
+        self.total_label.setObjectName("muted")
         self.seek_slider = ClickableSlider(Qt.Orientation.Horizontal)
         self.seek_slider.setRange(0, 0)
 
@@ -94,92 +168,100 @@ class PlayerWindow(QWidget):
         seek_row.addWidget(self.seek_slider, stretch=1)
         seek_row.addWidget(self.total_label)
 
-        add_files_button = QPushButton("Add files")
-        add_folder_button = QPushButton("Add folder")
-        play_button = QPushButton("Play")
-        pause_button = QPushButton("Pause")
-        stop_button = QPushButton("Stop")
+        pix = QStyle.StandardPixmap
+        self.prev_button = QPushButton()
+        self.prev_button.setIcon(self._icon(pix.SP_MediaSkipBackward))
+        self.prev_button.setToolTip("Previous")
+        self.play_button = QPushButton()
+        self.play_button.setObjectName("primary")
+        self.play_button.setIcon(self._icon(pix.SP_MediaPlay))
+        self.play_button.setToolTip("Play")
+        self.pause_button = QPushButton()
+        self.pause_button.setIcon(self._icon(pix.SP_MediaPause))
+        self.pause_button.setToolTip("Pause")
+        self.stop_button = QPushButton()
+        self.stop_button.setIcon(self._icon(pix.SP_MediaStop))
+        self.stop_button.setToolTip("Stop")
+        self.next_button = QPushButton()
+        self.next_button.setIcon(self._icon(pix.SP_MediaSkipForward))
+        self.next_button.setToolTip("Next")
 
-        prev_button = QPushButton("Previous")
-        next_button = QPushButton("Next")
         self.shuffle_button = QPushButton("Shuffle")
         self.shuffle_button.setCheckable(True)
         self.repeat_button = QPushButton("Repeat: Off")
-
-        self.favorite_button = QPushButton("★ Favorite")
-        self.favorites_only_button = QPushButton("Favorites only")
-        self.favorites_only_button.setCheckable(True)
-
-        add_to_playlist_button = QPushButton("Add to playlist")
-        remove_from_playlist_button = QPushButton("Remove from playlist")
-
-        controls = QHBoxLayout()
-        controls.addWidget(add_files_button)
-        controls.addWidget(add_folder_button)
-        controls.addStretch()
-        controls.addWidget(prev_button)
-        controls.addWidget(play_button)
-        controls.addWidget(pause_button)
-        controls.addWidget(stop_button)
-        controls.addWidget(next_button)
 
         self.mute_button = QPushButton("Mute")
         self.mute_button.setCheckable(True)
         self.volume_slider = ClickableSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setRange(0, 100)
         self.volume_slider.setValue(50)
-        self.volume_slider.setFixedWidth(150)
+        self.volume_slider.setFixedWidth(130)
 
-        volume_row = QHBoxLayout()
-        volume_row.addWidget(self.shuffle_button)
-        volume_row.addWidget(self.repeat_button)
-        volume_row.addWidget(self.favorite_button)
-        volume_row.addWidget(self.favorites_only_button)
-        volume_row.addWidget(add_to_playlist_button)
-        volume_row.addWidget(remove_from_playlist_button)
-        volume_row.addStretch()
-        volume_row.addWidget(self.mute_button)
-        volume_row.addWidget(self.volume_slider)
+        transport = QHBoxLayout()
+        transport.addWidget(self.shuffle_button)
+        transport.addWidget(self.repeat_button)
+        transport.addStretch()
+        transport.addWidget(self.prev_button)
+        transport.addWidget(self.play_button)
+        transport.addWidget(self.pause_button)
+        transport.addWidget(self.stop_button)
+        transport.addWidget(self.next_button)
+        transport.addStretch()
+        transport.addWidget(self.mute_button)
+        transport.addWidget(self.volume_slider)
 
         layout = QVBoxLayout()
-        layout.addLayout(top_bar)
-        layout.addLayout(body, stretch=1)
+        layout.setSpacing(8)
         layout.addWidget(self.now_playing_label)
         layout.addLayout(seek_row)
-        layout.addLayout(controls)
-        layout.addLayout(volume_row)
-        self.setLayout(layout)
+        layout.addLayout(transport)
+        return layout
 
-        logout_button.clicked.connect(self.logout_requested.emit)
-        add_files_button.clicked.connect(self.add_files)
-        add_folder_button.clicked.connect(self.add_folder)
-        play_button.clicked.connect(self.audio.play)
-        pause_button.clicked.connect(self.audio.pause)
-        stop_button.clicked.connect(self.audio.stop)
+    def _connect_signals(self):
+        self.logout_button.clicked.connect(self.logout_requested.emit)
+        self.theme_button.clicked.connect(self.toggle_theme)
+        self.search_input.textChanged.connect(self.apply_filter)
 
+        self.add_files_button.clicked.connect(self.add_files)
+        self.add_folder_button.clicked.connect(self.add_folder)
+        self.favorite_button.clicked.connect(self.toggle_favorite)
+        self.favorites_only_button.toggled.connect(self.apply_filter)
+        self.add_to_playlist_button.clicked.connect(self.add_selected_to_playlist)
+        self.remove_from_playlist_button.clicked.connect(
+            self.remove_selected_from_playlist
+        )
         self.track_list.itemDoubleClicked.connect(self.on_item_double_clicked)
+
+        self.new_playlist_button.clicked.connect(self.new_playlist)
+        self.rename_playlist_button.clicked.connect(self.rename_selected_playlist)
+        self.delete_playlist_button.clicked.connect(self.delete_selected_playlist)
+        self.playlist_list.currentItemChanged.connect(self.on_playlist_selected)
+
+        self.play_button.clicked.connect(self.audio.play)
+        self.pause_button.clicked.connect(self.audio.pause)
+        self.stop_button.clicked.connect(self.audio.stop)
+        self.prev_button.clicked.connect(self.play_previous)
+        self.next_button.clicked.connect(self.play_next)
+        self.shuffle_button.toggled.connect(self.on_shuffle_toggled)
+        self.repeat_button.clicked.connect(self.cycle_repeat)
+
         self.audio.position_changed.connect(self.on_position_changed)
         self.audio.duration_changed.connect(self.on_duration_changed)
+        self.audio.track_finished.connect(self.on_track_finished)
         self.seek_slider.sliderMoved.connect(self.audio.seek)
         self.volume_slider.valueChanged.connect(self.audio.set_volume)
         self.mute_button.toggled.connect(self.audio.set_muted)
 
-        prev_button.clicked.connect(self.play_previous)
-        next_button.clicked.connect(self.play_next)
-        self.shuffle_button.toggled.connect(self.on_shuffle_toggled)
-        self.repeat_button.clicked.connect(self.cycle_repeat)
-        self.audio.track_finished.connect(self.on_track_finished)
-        self.favorite_button.clicked.connect(self.toggle_favorite)
-        self.favorites_only_button.toggled.connect(self.apply_filter)
 
-        new_playlist_button.clicked.connect(self.new_playlist)
-        rename_playlist_button.clicked.connect(self.rename_selected_playlist)
-        delete_playlist_button.clicked.connect(self.delete_selected_playlist)
-        add_to_playlist_button.clicked.connect(self.add_selected_to_playlist)
-        remove_from_playlist_button.clicked.connect(self.remove_selected_from_playlist)
-        self.playlist_list.currentItemChanged.connect(self.on_playlist_selected)
+    def toggle_theme(self):
+        self.theme = "light" if self.theme == "dark" else "dark"
+        set_theme(self.user_id, self.theme)
+        apply_theme(self.theme)
+        self.update_theme_button()
 
-        self.load_playlists()
+    def update_theme_button(self):
+        self.theme_button.setText("Light mode" if self.theme == "dark" else "Dark mode")
+
 
     def add_files(self):
         paths, _ = QFileDialog.getOpenFileNames(
@@ -195,14 +277,19 @@ class PlayerWindow(QWidget):
         if folder:
             self.add_tracks(scan_folder(folder))
 
-    def add_tracks(self, paths):
+    def add_tracks(self, paths, save=True):
         known = {track["path"] for track in self.tracks}
+        new_paths = []
         for path in paths:
             if path in known:
                 continue
+            known.add(path)
             track = read_track(path)
             self.tracks.append(track)
             self.track_list.addItem(self.track_text(track))
+            new_paths.append(path)
+        if save and new_paths:
+            add_to_library(self.user_id, new_paths)
         self.apply_filter()
 
     def track_text(self, track):
@@ -212,6 +299,25 @@ class PlayerWindow(QWidget):
 
     def refresh_item(self, row):
         self.track_list.item(row).setText(self.track_text(self.tracks[row]))
+
+    def visible_rows(self):
+        return [
+            row for row in range(len(self.tracks))
+            if not self.track_list.item(row).isHidden()
+        ]
+
+    def apply_filter(self, _value=None):
+        only_favorites = self.favorites_only_button.isChecked()
+        query = self.search_input.text().strip().lower()
+        for row, track in enumerate(self.tracks):
+            path = track["path"]
+            hidden = only_favorites and path not in self.favorites
+            if self.current_playlist_id is not None and path not in self.playlist_paths:
+                hidden = True
+            if query and query not in f"{track['title']} {track['artist']}".lower():
+                hidden = True
+            self.track_list.item(row).setHidden(hidden)
+
 
     def toggle_favorite(self):
         row = self.track_list.currentRow()
@@ -227,14 +333,6 @@ class PlayerWindow(QWidget):
         self.refresh_item(row)
         self.apply_filter()
 
-    def apply_filter(self, _checked=None):
-        only_favorites = self.favorites_only_button.isChecked()
-        for row, track in enumerate(self.tracks):
-            path = track["path"]
-            hidden = only_favorites and path not in self.favorites
-            if self.current_playlist_id is not None and path not in self.playlist_paths:
-                hidden = True
-            self.track_list.item(row).setHidden(hidden)
 
     def load_playlists(self, select_id=None):
         self.playlist_list.blockSignals(True)
@@ -288,7 +386,9 @@ class PlayerWindow(QWidget):
         )
         if not ok:
             return
-        success, message = rename_playlist(self.user_id, self.current_playlist_id, name)
+        success, message = rename_playlist(
+            self.user_id, self.current_playlist_id, name
+        )
         if success:
             self.load_playlists(select_id=self.current_playlist_id)
         else:
@@ -336,6 +436,7 @@ class PlayerWindow(QWidget):
         self.playlist_paths.discard(path)
         self.apply_filter()
 
+
     def on_item_double_clicked(self, item):
         self.play_track(self.track_list.row(item))
 
@@ -348,7 +449,7 @@ class PlayerWindow(QWidget):
         self.audio.play()
 
     def play_next(self):
-        index = self.queue.next_index(len(self.tracks))
+        index = self.queue.next_index(self.visible_rows())
         if index is not None:
             self.play_track(index)
 
@@ -356,12 +457,12 @@ class PlayerWindow(QWidget):
         if self.position > 3000 and self.queue.current != -1:
             self.audio.seek(0)
             return
-        index = self.queue.previous_index(len(self.tracks))
+        index = self.queue.previous_index(self.visible_rows())
         if index is not None:
             self.play_track(index)
 
     def on_track_finished(self):
-        index = self.queue.next_index(len(self.tracks), auto=True)
+        index = self.queue.next_index(self.visible_rows(), auto=True)
         if index is None:
             self.audio.stop()
         elif index == self.queue.current:
